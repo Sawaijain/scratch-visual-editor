@@ -1,5 +1,9 @@
 import React from "react";
 import CatSprite from "./CatSprite";
+import DogSprite from "./DogSprite";
+import BirdSprite from "./BirdSprite";
+import RobotSprite from "./RobotSprite";
+import StarSprite from "./StarSprite";
 
 const STAGE_WIDTH = 480;
 const STAGE_HEIGHT = 360;
@@ -54,7 +58,11 @@ export default function Stage({ sprites, selectedSpriteId, onSelectSprite }) {
                 transform: "translate(-50%, -50%)",
               }}
             />
-            <CatSprite />
+            {sprite.spriteType === "dog" && <DogSprite />}
+            {sprite.spriteType === "bird" && <BirdSprite />}
+            {sprite.spriteType === "robot" && <RobotSprite />}
+            {sprite.spriteType === "star" && <StarSprite />}
+            {(!sprite.spriteType || sprite.spriteType === "cat") && <CatSprite />}
             {sprite.bubble && (
               <Bubble
                 kind={sprite.bubble.kind}

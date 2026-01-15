@@ -13,6 +13,11 @@ function Block({ block, onUpdate, onDelete, isPlaying, depth = 0, onDropBefore, 
 
   const handleDrop = useCallback(
     (e) => {
+      // Don't handle drop if it's for a Repeat block's inner area
+      const target = e.target;
+      if (target.closest && target.closest('[data-repeat-drop-zone]')) {
+        return; // Let the Repeat block handle it
+      }
       e.preventDefault();
       e.stopPropagation();
       setDragOver(false);
@@ -184,9 +189,8 @@ function Block({ block, onUpdate, onDelete, isPlaying, depth = 0, onDropBefore, 
         const handleRepeatDragOver = (e) => {
           e.preventDefault();
           e.stopPropagation();
-          if (e.dataTransfer.types.includes("application/json")) {
-            e.dataTransfer.dropEffect = "move";
-          } else {
+          const types = e.dataTransfer.types;
+          if (types && types.includes("application/json")) {
             e.dataTransfer.dropEffect = "copy";
           }
         };
@@ -205,15 +209,79 @@ function Block({ block, onUpdate, onDelete, isPlaying, depth = 0, onDropBefore, 
           body.splice(adjustedTargetIdx, 0, movedBlock);
           onUpdate({ ...block, body });
         };
+        // Ensure count is always a valid number, default to 1
+        let count = block.count;
+        if (count === undefined || count === null) {
+          count = 1;
+        } else {
+          count = Number(count);
+          if (isNaN(count) || count < 0) {
+            count = 1;
+          }
+        }
+        const isForever = count <= 0;
         return (
-          <div className="flex flex-col">
-            <div className="flex items-center gap-1">
-              <span>Repeat (forever)</span>
+          <div className="flex flex-col text-white" style={{ color: "#ffffff" }}>
+            <div className="flex items-center gap-1 text-white" style={{ color: "#ffffff" }}>
+              <span className="text-white">Repeat</span>
+              <input
+                type="number"
+                value={isForever ? "" : String(count)}
+                onChange={(e) => {
+                  const val = e.target.value.trim();
+                  if (val === "" || val === "0") {
+                    handleInputChange("count", 0);
+                  } else {
+                    const numVal = parseInt(val, 10);
+                    if (!isNaN(numVal) && numVal > 0) {
+                      // Ensure it's stored as an integer
+                      handleInputChange("count", Math.floor(numVal));
+                    } else {
+                      // Invalid input, reset to 1
+                      handleInputChange("count", 1);
+                    }
+                  }
+                }}
+                onBlur={(e) => {
+                  // Ensure count is set if input is empty
+                  const val = e.target.value.trim();
+                  if (val === "" || val === "0") {
+                    handleInputChange("count", 0);
+                  } else {
+                    const numVal = parseInt(val, 10);
+                    if (isNaN(numVal) || numVal <= 0) {
+                      handleInputChange("count", 1);
+                    } else {
+                      // Ensure it's stored as an integer
+                      handleInputChange("count", Math.floor(numVal));
+                    }
+                  }
+                }}
+                className="w-16 px-1 py-0.5 text-sm border border-gray-300 rounded bg-white text-gray-800"
+                disabled={isPlaying}
+                min="1"
+                placeholder={isForever ? "forever" : "1"}
+              />
+              <span className="text-white">{isForever ? "(forever)" : "times"}</span>
+              <button
+                onClick={() => handleInputChange("count", isForever ? 10 : 0)}
+                className="ml-2 px-2 py-0.5 text-xs bg-white bg-opacity-20 rounded hover:bg-opacity-30 text-white"
+                disabled={isPlaying}
+                title={isForever ? "Set count" : "Set to forever"}
+              >
+                {isForever ? "Set count" : "Forever"}
+              </button>
             </div>
             <div
-              className="ml-4 mt-1 min-h-[40px] border-2 border-dashed border-gray-300 rounded p-2"
+              data-repeat-drop-zone="true"
+              className="ml-4 mt-1 min-h-[40px] border-2 border-dashed border-gray-300 rounded p-2 bg-white bg-opacity-10"
               onDrop={handleRepeatDrop}
               onDragOver={handleRepeatDragOver}
+              onDragEnter={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              style={{ pointerEvents: "auto", position: "relative", zIndex: 10 }}
             >
               {Array.isArray(block.body) && block.body.length > 0 ? (
                 <>
@@ -306,6 +374,9 @@ function Block({ block, onUpdate, onDelete, isPlaying, depth = 0, onDropBefore, 
 
   const category = getCategoryForBlock(block.type);
   const colorClass = CATEGORY_COLORS[category] ?? "bg-gray-500";
+  // Ensure Repeat block has orange background
+  const isRepeat = block.type === BlockType.Repeat;
+  const bgColor = isRepeat ? "#f97316" : undefined; // orange-500
 
   return (
     <>
@@ -343,9 +414,13 @@ function Block({ block, onUpdate, onDelete, isPlaying, depth = 0, onDropBefore, 
         className={`${colorClass} text-white px-3 py-2 my-1 rounded cursor-move flex items-center justify-between group ${
           dragOver ? "ring-2 ring-blue-400 ring-offset-2" : ""
         }`}
-        style={{ marginLeft: `${depth * 16}px` }}
+        style={{ 
+          marginLeft: `${depth * 16}px`,
+          backgroundColor: bgColor,
+          color: "#ffffff"
+        }}
       >
-        <div className="flex-1">{renderBlockContent()}</div>
+        <div className="flex-1 text-white">{renderBlockContent()}</div>
         {!isPlaying && (
           <button
             onClick={onDelete}
@@ -369,22 +444,29 @@ function getCategoryForBlock(blockType) {
 
 function createBlock(blockType) {
   const base = { id: `block-${Date.now()}-${Math.random()}`, type: blockType };
-  switch (blockType) {
-    case BlockType.Move:
-      return { ...base, steps: 10 };
-    case BlockType.Turn:
-      return { ...base, degrees: 15 };
-    case BlockType.GoTo:
-      return { ...base, x: 0, y: 0 };
-    case BlockType.Say:
-      return { ...base, text: "Hello!", seconds: 2 };
-    case BlockType.Think:
-      return { ...base, text: "Hmm...", seconds: 2 };
-    case BlockType.Repeat:
-      return { ...base, body: [] };
-    default:
-      return base;
+  // Handle both enum and string values
+  if (blockType === BlockType.Move || blockType === "move") {
+    return { ...base, steps: 10 };
   }
+  if (blockType === BlockType.Turn || blockType === "turn") {
+    return { ...base, degrees: 15 };
+  }
+  if (blockType === BlockType.GoTo || blockType === "goto") {
+    return { ...base, x: 0, y: 0 };
+  }
+  if (blockType === BlockType.Say || blockType === "say") {
+    return { ...base, text: "Hello!", seconds: 2 };
+  }
+  if (blockType === BlockType.Think || blockType === "think") {
+    return { ...base, text: "Hmm...", seconds: 2 };
+  }
+  if (blockType === BlockType.Repeat || blockType === "repeat") {
+    // Explicitly set count to 1 (not 4, not undefined)
+    const repeatBlock = { ...base, body: [], count: 1 };
+    console.log("Creating Repeat block with count:", repeatBlock.count);
+    return repeatBlock;
+  }
+  return base;
 }
 
 export default function ScriptArea({ spriteId, program, setProgram, isPlaying }) {

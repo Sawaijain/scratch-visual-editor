@@ -15,6 +15,7 @@ export default function App() {
       y: 0,
       rotation: 0,
       hue: 0,
+      spriteType: "cat",
       program: [],
       bubble: null,
     },
@@ -46,6 +47,8 @@ export default function App() {
     const id = makeId("sprite");
     setSprites((prev) => {
       const n = prev.length + 1;
+      const spriteTypes = ["cat",  "bird", "robot", "star"];
+      const randomType = spriteTypes[Math.floor(Math.random() * spriteTypes.length)];
       const sp = {
         id,
         name: `Sprite ${n}`,
@@ -53,6 +56,7 @@ export default function App() {
         y: 0,
         rotation: 0,
         hue: Math.round(Math.random() * 360),
+        spriteType: randomType,
         program: [],
         bubble: null,
       };
@@ -67,6 +71,15 @@ export default function App() {
         if (sp.id !== spriteId) return sp;
         const nextProgram = typeof updater === "function" ? updater(sp.program ?? []) : updater;
         return { ...sp, program: nextProgram };
+      })
+    );
+  }, []);
+
+  const onUpdateSprite = useCallback((spriteId, updates) => {
+    setSprites((prev) =>
+      prev.map((sp) => {
+        if (sp.id !== spriteId) return sp;
+        return { ...sp, ...updates };
       })
     );
   }, []);
@@ -113,6 +126,12 @@ export default function App() {
           };
           updates.set(tw.spriteId, next);
           if (t >= 1) {
+            // Ensure final position is set before resolving
+            updates.set(tw.spriteId, {
+              x: tw.to.x,
+              y: tw.to.y,
+              rotation: tw.to.rotation,
+            });
             tw.resolve?.();
           } else {
             still.push(tw);
@@ -221,14 +240,23 @@ export default function App() {
 
         if (blk.type === BlockType.Move) {
           const steps = Number(blk.steps ?? 0);
+          // Get the most current sprite position
           const sp = spritesRef.current.find((s) => s.id === spriteId);
           if (!sp) continue;
-          const speedPxPerStep = 4;
+          // Each step = 1 pixel (changed from 4 to make steps match pixels)
+          const speedPxPerStep = 1;
           const rad = ((sp.rotation ?? 0) * Math.PI) / 180;
+          const currentX = sp.x ?? 0;
+          const currentY = sp.y ?? 0;
           const dx = steps * speedPxPerStep * Math.cos(rad);
           const dy = steps * speedPxPerStep * Math.sin(rad);
+          const targetX = currentX + dx;
+          const targetY = currentY + dy;
           const duration = Math.min(2000, Math.max(120, Math.abs(steps) * 20));
-          await tweenTo(spriteId, { x: (sp.x ?? 0) + dx, y: (sp.y ?? 0) + dy }, duration, signal);
+          console.log(`Move: from (${currentX.toFixed(2)}, ${currentY.toFixed(2)}) by ${steps} steps to (${targetX.toFixed(2)}, ${targetY.toFixed(2)})`);
+          await tweenTo(spriteId, { x: targetX, y: targetY }, duration, signal);
+          // Small delay to ensure position is updated in ref before next operation
+          await waitMs(16, signal);
           continue;
         }
 
@@ -265,14 +293,38 @@ export default function App() {
 
         if (blk.type === BlockType.Repeat) {
           const body = Array.isArray(blk.body) ? blk.body : [];
-          // Forever loop (per prompt). Avoid tight spinning if empty.
-          // eslint-disable-next-line no-constant-condition
-          while (true) {
-            if (signal.aborted) throw new Error("aborted");
-            if (body.length === 0) {
-              await waitMs(16, signal);
-            } else {
-              await runBlocks(spriteId, body, signal);
+          // Default to 1 if count is undefined or invalid, 0 means forever
+          let count = blk.count;
+          if (count === undefined || count === null) {
+            count = 1;
+          } else {
+            count = Number(count);
+            if (isNaN(count) || count < 0) {
+              count = 1;
+            }
+            // Ensure count is an integer (not a float)
+            count = Math.floor(count);
+          }
+          console.log("Repeat block - count:", count, "block.count:", blk.count, "body.length:", body.length);
+          // If count is 0 or negative, loop forever
+          if (count <= 0) {
+            // eslint-disable-next-line no-constant-condition
+            while (true) {
+              if (signal.aborted) throw new Error("aborted");
+              if (body.length === 0) {
+                await waitMs(16, signal);
+              } else {
+                await runBlocks(spriteId, body, signal);
+              }
+            }
+          } else {
+            // Repeat a specific number of times - ensure we iterate exactly 'count' times
+            for (let i = 0; i < count; i++) {
+              if (signal.aborted) throw new Error("aborted");
+              if (body.length > 0) {
+                console.log(`Repeat iteration ${i + 1} of ${count}`);
+                await runBlocks(spriteId, body, signal);
+              }
             }
           }
         }
@@ -281,22 +333,55 @@ export default function App() {
     [setBubble, tweenTo, waitMs]
   );
 
+  const hasForeverLoop = useCallback((blocks) => {
+    for (const blk of blocks) {
+      if (blk.type === BlockType.Repeat) {
+        // Check if it's a forever loop (no count specified or count <= 0)
+        if (!blk.count || blk.count <= 0) {
+          return true;
+        }
+        // Check nested blocks in repeat
+        if (Array.isArray(blk.body)) {
+          if (hasForeverLoop(blk.body)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }, []);
+
   const startSprite = useCallback(
     (spriteId, programOverride) => {
       const ac = new AbortController();
       runnersRef.current.set(spriteId, ac);
       const signal = ac.signal;
       const program = programOverride ?? spritesRef.current.find((s) => s.id === spriteId)?.program ?? [];
+      const hasForever = hasForeverLoop(program);
 
       (async () => {
         try {
           await runBlocks(spriteId, program, signal);
+          // Program completed (not aborted and not forever)
+          if (!hasForever && isPlayingRef.current) {
+            runnersRef.current.delete(spriteId);
+            // Check if all sprites are done
+            const allDone = Array.from(runnersRef.current.keys()).length === 0;
+            if (allDone) {
+              // All programs completed, auto-stop
+              setTimeout(() => {
+                if (isPlayingRef.current) {
+                  stopAll();
+                }
+              }, 100);
+            }
+          }
         } catch (e) {
           // stopped / aborted
         }
       })();
     },
-    [runBlocks]
+    [runBlocks, hasForeverLoop, stopAll]
   );
 
   const restartSprite = useCallback(
@@ -347,6 +432,7 @@ export default function App() {
             onAddSprite={onAddSprite}
             isPlaying={isPlaying}
             onTogglePlay={onTogglePlay}
+            onUpdateSprite={onUpdateSprite}
           />
         </div>
       </div>
